@@ -270,7 +270,7 @@ def defaultSolverOptions : List (String × String) := [
   ("produce-unsat-cores", "true"),
   ("proof-elim-subtypes", "true"),
   ("proof-granularity", "dsl-rewrite"),
-  ("proof-chain-m-res", "false"),
+  ("proof-chain-m-res", "true"),
 ]
 
 def runQuery (solver : cvc5.Solver) (query : String) : cvc5.Env (Array cvc5.Sort × Array cvc5.Term) := do
