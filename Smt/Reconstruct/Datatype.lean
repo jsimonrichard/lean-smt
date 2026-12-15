@@ -56,6 +56,14 @@ private def getFVarOrConstExpr! (n : String) : ReconstructM Expr := do
     getFVarOrConstExpr! name
   | _ => return none
 
+/-- The constructor that the tester `tester` of the datatype sort `s` tests for. -/
+private def testedConstructor (s : cvc5.Sort) (tester : cvc5.Term) : MetaM cvc5.DatatypeConstructor := do
+  for c in s.getDatatype! do
+    match ← c.getTesterTerm.run with
+    | .ok t => if t == tester then return c
+    | .error e => throwError "Smt.Reconstruct.Datatype: no tester for {c.getName!}: {toString e}"
+  throwError "Smt.Reconstruct.Datatype: {tester} tests for no constructor of {s}"
+
 @[smt_term_reconstruct] def reconstructDatatypeTerm : TermReconstructor := fun t => do
   match t.getKind! with
   | .APPLY_CONSTRUCTOR =>
@@ -68,6 +76,11 @@ private def getFVarOrConstExpr! (n : String) : ReconstructM Expr := do
     for i in [1:t.getNumChildren] do
       curr := .app curr (← reconstructTerm t[i]!)
     return curr
+  | .APPLY_TESTER =>
+    -- A tester is `t = c`. If `c` has fields, that takes selectors, which are not supported.
+    let c ← testedConstructor t[1]!.getSort! t[0]!
+    if c.getNumSelectors != 0 then return none
+    mkEq (← reconstructTerm t[1]!) (← getFVarOrConstExpr! c.getName!)
   | _ => return none
 
 /-- Build a Lean proof of `(t = s) = False` where `t` and `s` are
@@ -90,6 +103,26 @@ private def proveConsClash (t s : Expr) : MetaM Expr := do
   let iff_pf ← mkAppM ``Iff.intro #[fwd, bwd]
   mkAppM ``propext #[iff_pf]
 
+/-- Close `mv : t = c₁ ∨ … ∨ t = cₙ`, where `c₁, …, cₙ` are the constructors of the type of `t`. -/
+private def proveSplit (t : Expr) (mv : MVarId) : MetaM Unit := mv.withContext do
+  let α ← inferType t
+  let .const αName us := α
+    | throwError "Smt.Reconstruct.Datatype: expected inductive type, got {α}"
+  let ctors := (← getConstInfoInduct αName).ctors.map (.const · us)
+  let split ← withLocalDeclD `x α fun x => do
+    let testers ← ctors.mapM (mkEq x)
+    let type : Expr := testers.dropLast.foldr mkOr testers.getLast!
+    let goal ← mkFreshExprMVar type
+    for subgoal in ← goal.mvarId!.cases x.fvarId!, i in [:ctors.length] do
+      let mut mv := subgoal.mvarId
+      for _ in [:i] do
+        mv := (← mv.applyConst ``Or.inr)[0]!
+      if i + 1 < ctors.length then
+        mv := (← mv.applyConst ``Or.inl)[0]!
+      mv.refl
+    mkLambdaFVars #[x] (← instantiateMVars goal)
+  mv.assign (.app split t)
+
 def reconstructRewrite (pf : cvc5.Proof) : ReconstructM (Option Expr) := do
   match pf.getRewriteRule! with
   | .MACRO_DT_CONS_EQ
@@ -108,6 +141,21 @@ def reconstructRewrite (pf : cvc5.Proof) : ReconstructM (Option Expr) := do
         mv.assign proof
     else
       return none
+  | .DT_COLLAPSE_TESTER =>
+    let p : Q(Prop) ← reconstructTerm pf.getResult[0]!
+    if pf.getResult[1]!.getBooleanValue! then
+      addTac q($p = True) fun mv => do
+        let h : Q($p) ← mkFreshExprMVar p
+        h.mvarId!.refl
+        mv.assign q(eq_true $h)
+    else
+      let some (_, t, c) := p.eq? | return none
+      addTac q($p = False) fun mv => do
+        mv.assign (← proveConsClash t c)
+  | .DT_INST =>
+    -- Both sides are `t = c` (see `reconstructDatatypeTerm`).
+    let p : Q(Prop) ← reconstructTerm pf.getResult[0]!
+    addThm (← reconstructTerm pf.getResult) q(Eq.refl $p)
   | _ => return none
 
 /-- Build a Lean proof of `¬(t = s)` where `t` and `s` are distinct constructors.
@@ -126,6 +174,9 @@ private def proveDistinctValues (t s : Expr) : MetaM Expr := do
   match pf.getRule with
   | .DSL_REWRITE
   | .THEORY_REWRITE => reconstructRewrite pf
+  | .DT_SPLIT =>
+    let t ← reconstructTerm pf.getArguments[0]!
+    addTac (← reconstructTerm pf.getResult) (proveSplit t)
   | .DISTINCT_VALUES =>
     let sort := pf.getArguments[0]!.getSort!
     if sort.getKind! == .DATATYPE_SORT && isBuiltinName sort.getDatatype!.getName!.toName then

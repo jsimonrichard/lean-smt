@@ -1,0 +1,8 @@
+'split' depends on axioms: [propext, Classical.choice, Quot.sound]
+'splitThree' depends on axioms: [propext, Classical.choice, Quot.sound]
+'splitNested' depends on axioms: [propext, Classical.choice, Quot.sound]
+'single' depends on axioms: [propext, Classical.choice, Quot.sound]
+'quantified' depends on axioms: [propext, Classical.choice, Quot.sound]
+andN [] → ¬¬Two.a = Two.a
+andN [] → ¬Two.b = Two.a
+∀ (x : Single), andN [] → ¬¬x = Single.a
